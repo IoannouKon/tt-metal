@@ -83,6 +83,35 @@ def test_transpose_hc_row_major_height_sharded_unused_grid_core(device):
     _assert_hc_transpose_with_two_shards(device, (1, 4, 32, 48), 3, ttnn.transpose, explicit_output=True)
 
 
+@pytest.mark.parametrize("width", [28, 36], ids=["padded", "unpadded"])
+@pytest.mark.parametrize("shards", [1, 2], ids=["generic", "special-case"])
+@pytest.mark.parametrize("explicit_output", [False, True], ids=["default-output", "explicit-output"])
+@pytest.mark.parametrize("use_quasar", [False, True], ids=["standard", "experimental"])
+def test_transpose_hc_row_major_height_sharded_aligned_pitch(device, width, shards, explicit_output, use_quasar):
+    shape = (2, 8, 32, width)
+    torch_input = (torch.arange(2 * 8 * 32 * width) % 251).reshape(shape).to(torch.bfloat16)
+    grid = ttnn.CoreRangeSet({ttnn.CoreRange(ttnn.CoreCoord(0, 0), ttnn.CoreCoord(shards - 1, 0))})
+    # BF16 width 36 has 72 bytes of data per row, requiring an 80-byte L1 pitch on Wormhole.
+    # Both shard sizes contain a multiple of 1024 elements, keeping the native HC path eligible.
+    memory_config = ttnn.create_sharded_memory_config(
+        (512 // shards, 36),
+        core_grid=grid,
+        strategy=ttnn.ShardStrategy.HEIGHT,
+        orientation=ttnn.ShardOrientation.ROW_MAJOR,
+        use_height_and_width_as_shard_shape=True,
+    )
+    input_tensor = ttnn.from_torch(
+        torch_input, dtype=ttnn.bfloat16, layout=ttnn.ROW_MAJOR_LAYOUT, device=device, memory_config=memory_config
+    )
+    assert tuple(input_tensor.padded_shape) == (2, 8, 32, 36)
+    assert input_tensor.buffer_page_size() == 72
+    assert input_tensor.buffer_aligned_page_size() > input_tensor.buffer_page_size()
+    transpose = ttnn.experimental.quasar.transpose if use_quasar else ttnn.transpose
+    options = {"memory_config": memory_config} if explicit_output else {}
+    output = ttnn.to_torch(transpose(input_tensor, 1, 2, **options))
+    torch.testing.assert_close(output, torch_input.transpose(1, 2), rtol=0, atol=0)
+
+
 @pytest.mark.parametrize(
     "shape, dims", _SHAPE_DIMS, ids=[f"{'x'.join(map(str, shape))}-{dims[0]}{dims[1]}" for shape, dims in _SHAPE_DIMS]
 )
