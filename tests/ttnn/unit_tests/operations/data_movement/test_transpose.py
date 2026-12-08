@@ -112,6 +112,37 @@ def test_transpose_hc_row_major_height_sharded_aligned_pitch(device, width, shar
     torch.testing.assert_close(output, torch_input.transpose(1, 2), rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("output_sharding", ["matching", "wider", "taller", "column-major"])
+@pytest.mark.parametrize("use_quasar", [False, True], ids=["standard", "experimental"])
+def test_transpose_hc_row_major_height_sharded_output_geometry(device, output_sharding, use_quasar):
+    shape = (4, 4, 32, 48)
+    torch_input = (torch.arange(4 * 4 * 32 * 48) % 251).reshape(shape).to(torch.bfloat16)
+    grid = ttnn.CoreRangeSet({ttnn.CoreRange(ttnn.CoreCoord(0, 0), ttnn.CoreCoord(1, 1))})
+    input_config = ttnn.create_sharded_memory_config(
+        (128, 64),
+        core_grid=grid,
+        strategy=ttnn.ShardStrategy.HEIGHT,
+        orientation=ttnn.ShardOrientation.ROW_MAJOR,
+        use_height_and_width_as_shard_shape=True,
+    )
+    output_config = ttnn.MemoryConfig(
+        ttnn.TensorMemoryLayout.HEIGHT_SHARDED,
+        ttnn.BufferType.L1,
+        ttnn.ShardSpec(
+            grid,
+            [256 if output_sharding == "taller" else 128, 96 if output_sharding == "wider" else 64],
+            ttnn.ShardOrientation.COL_MAJOR if output_sharding == "column-major" else ttnn.ShardOrientation.ROW_MAJOR,
+        ),
+    )
+    input_tensor = ttnn.from_torch(
+        torch_input, dtype=ttnn.bfloat16, layout=ttnn.ROW_MAJOR_LAYOUT, device=device, memory_config=input_config
+    )
+    transpose = ttnn.experimental.quasar.transpose if use_quasar else ttnn.transpose
+    output_tensor = transpose(input_tensor, 1, 2, memory_config=output_config)
+    assert output_tensor.memory_config() == output_config
+    torch.testing.assert_close(ttnn.to_torch(output_tensor), torch_input.transpose(1, 2), rtol=0, atol=0)
+
+
 @pytest.mark.parametrize(
     "shape, dims", _SHAPE_DIMS, ids=[f"{'x'.join(map(str, shape))}-{dims[0]}{dims[1]}" for shape, dims in _SHAPE_DIMS]
 )
